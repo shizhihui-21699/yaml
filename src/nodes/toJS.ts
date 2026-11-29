@@ -7,6 +7,11 @@ export class ToJSContext {
     new Map()
   /** Cached anchor and alias nodes in the order they occur in the document */
   aliasResolveCache?: Node[]
+  /**
+   * Merge sources whose conversion is currently in progress. Used to detect
+   * circular merge references (`&A { <<: *A }`) before they exhaust the stack.
+   */
+  merging: Set<Node> = new Set()
   mapAsMap: boolean
   mapKeyWarned = false
   maxAliasCount: number
@@ -17,7 +22,11 @@ export class ToJSContext {
   }
 
   setAnchor(node: Node, res: unknown): void {
-    this.anchors.set(node, { aliasCount: 0, count: 1, res })
+    // Re-converting an anchor (e.g. as a merge source) must not reset the
+    // alias count that has already been accumulated for it.
+    const data = this.anchors.get(node)
+    if (data) data.res = res
+    else this.anchors.set(node, { aliasCount: 0, count: 1, res })
   }
 }
 

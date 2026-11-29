@@ -155,7 +155,9 @@ describe('errors', () => {
     const doc = parseDocument(src, { merge: true })
     expect(doc.errors).toHaveLength(0)
     expect(doc.warnings).toHaveLength(0)
-    expect(() => doc.toJS()).toThrow('Maximum call stack size exceeded')
+    expect(() => doc.toJS()).toThrow(
+      'Circular merge reference indicates a resource exhaustion attack'
+    )
     expect(() => doc.toJS({ maxAliasCount: 0 })).toThrow(ReferenceError)
     expect(String(doc)).toBe(src)
   })
@@ -444,6 +446,102 @@ y:
   test('do not throw error when key is null', () => {
     const src = ': 123'
     expect(() => parse(src, { merge: true })).not.toThrow()
+  })
+
+  describe('alias limits apply to merge keys', () => {
+    /** `levels` maps, each merging the previous one twice via `<<`. */
+    const mergeBomb = (levels: number) => {
+      const rows = ['l0: &l0 { a: 1 }']
+      for (let i = 1; i <= levels; ++i) {
+        rows.push(`l${i}: &l${i} { <<: [*l${i - 1}, *l${i - 1}] }`)
+      }
+      return rows.join('\n') + '\n'
+    }
+
+    test('exponential merge expansion is rejected', () => {
+      // 22 levels would expand to ~4M copies of the base map; must fail fast
+      // rather than run to completion.
+      const src = mergeBomb(22)
+      const start = Date.now()
+      expect(() => parse(src, { merge: true })).toThrow(/Excessive alias count/)
+      expect(Date.now() - start).toBeLessThan(1000)
+    })
+
+    test('merge aliases count towards maxAliasCount', () => {
+      // Two merges of the same map must hit the same limit as two plain aliases
+      const srcMerge = 'a: &a { x: 1 }\nb: { <<: *a }\nc: { <<: *a }\n'
+      const srcAlias = 'a: &a { x: 1 }\nb: *a\nc: *a\n'
+      for (const src of [srcMerge, srcAlias]) {
+        expect(() => parse(src, { merge: true, maxAliasCount: 2 })).toThrow(
+          ReferenceError
+        )
+        expect(() =>
+          parse(src, { merge: true, maxAliasCount: 3 })
+        ).not.toThrow()
+      }
+    })
+
+    test('maxAliasCount also applies with mapAsMap', () => {
+      expect(() =>
+        parse(mergeBomb(22), { merge: true, mapAsMap: true })
+      ).toThrow(/Excessive alias count/)
+    })
+
+    test('self-referential merge gives a clear error, not a stack overflow', () => {
+      const src = 'a: &a\n  <<: *a\n  b: c\n'
+      expect(() => parse(src, { merge: true })).toThrow(
+        'Circular merge reference indicates a resource exhaustion attack'
+      )
+    })
+
+    test('indirectly self-referential merge gives a clear error', () => {
+      const src = 'a: &a\n  <<: &b { <<: *a, x: 1 }\n  y: 2\n'
+      expect(() => parse(src, { merge: true })).toThrow(
+        'Circular merge reference indicates a resource exhaustion attack'
+      )
+    })
+
+    test('self-referential merge in a sequence gives a clear error', () => {
+      const src = 'a: &a { <<: [*a, *a] }\n'
+      expect(() => parse(src, { merge: true })).toThrow(
+        'Circular merge reference indicates a resource exhaustion attack'
+      )
+    })
+
+    test('cycle detection does not depend on maxAliasCount', () => {
+      const src = 'a: &a\n  <<: *a\n  b: c\n'
+      expect(() => parse(src, { merge: true, maxAliasCount: -1 })).toThrow(
+        'Circular merge reference indicates a resource exhaustion attack'
+      )
+    })
+
+    test('key override order is unchanged', () => {
+      const src = `
+a: &A { x: 1, y: 2 }
+b: &B { y: 3, z: 4 }
+c: { <<: [*A, *B], x: 9, w: 0 }
+d: { x: 9, <<: *A }
+`
+      const res = parse(src, { merge: true })
+      // Earlier merge sources win over later ones; explicit keys always win
+      // over merged ones, regardless of their position.
+      expect(res).toEqual({
+        a: { x: 1, y: 2 },
+        b: { y: 3, z: 4 },
+        c: { x: 9, y: 2, z: 4, w: 0 },
+        d: { x: 9, y: 2 }
+      })
+    })
+
+    test('legitimate nested merges still work', () => {
+      const src = `
+base: &base { a: 1, b: 2 }
+mid: &mid { <<: *base, b: 3, c: 4 }
+top: { <<: *mid, d: 5 }
+`
+      const res = parse(src, { merge: true })
+      expect(res.top).toEqual({ a: 1, b: 3, c: 4, d: 5 })
+    })
   })
 
   describe('parse errors', () => {

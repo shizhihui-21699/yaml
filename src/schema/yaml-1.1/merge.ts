@@ -1,7 +1,8 @@
 import type { Document, DocValue } from '../../doc/Document.ts'
-import { Alias } from '../../nodes/Alias.ts'
+import { Alias, resolveAliasToJS } from '../../nodes/Alias.ts'
 import { Scalar } from '../../nodes/Scalar.ts'
 import type { ToJSContext } from '../../nodes/toJS.ts'
+import type { Node } from '../../nodes/types.ts'
 import { type MapLike, YAMLMap } from '../../nodes/YAMLMap.ts'
 import type { ScalarTag } from '../types.ts'
 
@@ -49,7 +50,7 @@ export function addMergeToJSMap(
   value: unknown,
   isPlainObject: boolean
 ): void {
-  value = ctx && value instanceof Alias ? value.resolve(doc, ctx) : value
+  value = resolveMergeSource(doc, ctx, value)
   if (Array.isArray(value) && !(value instanceof YAMLMap)) {
     for (const it of value) mergeValue(doc, ctx, map, it, isPlainObject)
   } else {
@@ -64,8 +65,19 @@ function mergeValue(
   value: unknown,
   isPlainObject: boolean
 ) {
-  const source = value instanceof Alias ? value.resolve(doc, ctx) : value
-  const srcMap = (source as YAMLMap).toJS(doc, ctx, Map<any, any>)
+  const source = resolveMergeSource(doc, ctx, value)
+  if (ctx.merging.has(source)) {
+    const msg =
+      'Circular merge reference indicates a resource exhaustion attack'
+    throw new ReferenceError(msg)
+  }
+  ctx.merging.add(source)
+  let srcMap: Map<any, any>
+  try {
+    srcMap = (source as YAMLMap).toJS(doc, ctx, Map<any, any>)
+  } finally {
+    ctx.merging.delete(source)
+  }
   if (!(srcMap instanceof Map))
     throw new Error('Merge sources must be maps or map aliases')
   for (const [key, value] of srcMap) {
@@ -87,4 +99,25 @@ function mergeValue(
     }
   }
   return map
+}
+
+/**
+ * Resolve the source of a merge (or of one of its entries) to a node.
+ *
+ * An aliased merge source goes through the same alias bookkeeping as any other
+ * alias node, so that `maxAliasCount` applies to it.
+ */
+function resolveMergeSource(
+  doc: Document<DocValue, boolean>,
+  ctx: ToJSContext,
+  value: unknown
+): Node {
+  if (!(value instanceof Alias)) return value as Node
+  const source = value.resolve(doc, ctx)
+  if (!source) {
+    const msg = `Unresolved alias (the anchor must be set before the alias): ${value.source}`
+    throw new ReferenceError(msg)
+  }
+  resolveAliasToJS(doc, ctx, source)
+  return source
 }

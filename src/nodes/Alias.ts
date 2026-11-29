@@ -93,7 +93,6 @@ export class Alias implements NodeBase {
   toJS(doc: Document<DocValue, boolean>, ctx?: ToJSContext): any {
     if (!doc?.schema) throw new TypeError('A document argument is required')
     ctx ??= new ToJSContext()
-    const { anchors, maxAliasCount } = ctx
 
     const source = this.resolve(doc, ctx)
     if (!source) {
@@ -101,28 +100,7 @@ export class Alias implements NodeBase {
       throw new ReferenceError(msg)
     }
 
-    let data = anchors.get(source)
-    if (!data) {
-      // Resolve anchors for Node.prototype.toJS()
-      source.toJS(doc, ctx)
-      data = anchors.get(source)
-    }
-    /* istanbul ignore if */
-    if (data?.res === undefined) {
-      const msg = 'This should not happen: Alias anchor was not resolved?'
-      throw new ReferenceError(msg)
-    }
-    if (maxAliasCount >= 0) {
-      data.count += 1
-      data.aliasCount ||= getAliasCount(doc, ctx, source, anchors)
-      if (data.count * data.aliasCount > maxAliasCount) {
-        const msg =
-          'Excessive alias count indicates a resource exhaustion attack'
-        throw new ReferenceError(msg)
-      }
-    }
-
-    return data.res
+    return resolveAliasToJS(doc, ctx, source)
   }
 
   toString(
@@ -141,6 +119,43 @@ export class Alias implements NodeBase {
     }
     return src
   }
+}
+
+/**
+ * Resolve `source` to its JS representation, counting the alias reference
+ * against `maxAliasCount`.
+ *
+ * This is also used when a merge key (`<<`) refers to an anchor, so that such
+ * references are subject to the same limits as any other alias node.
+ */
+export function resolveAliasToJS(
+  doc: Document<DocValue, boolean>,
+  ctx: ToJSContext,
+  source: Node
+): unknown {
+  const { anchors, maxAliasCount } = ctx
+
+  let data = anchors.get(source)
+  if (!data) {
+    // Resolve anchors for Node.prototype.toJS()
+    source.toJS(doc, ctx)
+    data = anchors.get(source)
+  }
+  /* istanbul ignore if */
+  if (data?.res === undefined) {
+    const msg = 'This should not happen: Alias anchor was not resolved?'
+    throw new ReferenceError(msg)
+  }
+  if (maxAliasCount >= 0) {
+    data.count += 1
+    data.aliasCount ||= getAliasCount(doc, ctx, source, anchors)
+    if (data.count * data.aliasCount > maxAliasCount) {
+      const msg = 'Excessive alias count indicates a resource exhaustion attack'
+      throw new ReferenceError(msg)
+    }
+  }
+
+  return data.res
 }
 
 function getAliasCount(
